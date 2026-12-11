@@ -81,7 +81,7 @@ flowchart LR
 - **Security.** Shopify access tokens are encrypted at rest
   (`app/credential_encryption.py`). CORS uses per-store origin allow-lists,
   and the widget has no third-party dependencies.
-- **Offline test suite.** 620+ pytest tests run with no network: the
+- **Offline test suite.** 630+ pytest tests run with no network: the
   Anthropic client is replaced by a fake (`tests/fake_anthropic.py`) and all
   Shopify and HTTP calls are stubbed.
 
@@ -98,7 +98,7 @@ flowchart LR
 | `app/reporting.py`, `app/evaluation.py` | Monthly reports, adversarial eval |
 | `stores/*.yaml` | One config file per client store |
 | `scripts/` | CLI tools: provision a store, build a demo, run evals, ask the agent |
-| `tests/` | 620+ offline tests |
+| `tests/` | 630+ offline tests |
 
 ## Stack
 
@@ -130,6 +130,7 @@ python scripts/ask_agent.py demo-example "Do you ship to Ireland?"
 ## Tests
 
 ```bash
+pip install -r requirements-dev.txt
 pytest -q
 ```
 
