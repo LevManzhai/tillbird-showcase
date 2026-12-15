@@ -85,6 +85,12 @@ flowchart LR
   Anthropic client is replaced by a fake (`tests/fake_anthropic.py`) and all
   Shopify and HTTP calls are stubbed.
 
+## Engineering docs
+
+- [API specification (OpenAPI 3.1)](docs/api/openapi.yaml)
+- [Architecture decision records](docs/adr/): [SQLite in WAL mode](docs/adr/0001-sqlite-wal-over-postgresql.md), [usage caps under concurrency](docs/adr/0002-usage-caps-under-concurrency.md)
+- [Runbook: deploy and roll back](docs/runbooks/deploy-and-rollback.md)
+
 ## Project layout
 
 | Path | What it is |
@@ -99,6 +105,7 @@ flowchart LR
 | `stores/*.yaml` | One config file per client store |
 | `scripts/` | CLI tools: provision a store, build a demo, run evals, ask the agent |
 | `tests/` | 630+ offline tests |
+| `docs/` | API specification, architecture decision records, runbook |
 
 ## Stack
 

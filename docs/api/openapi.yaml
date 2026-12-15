@@ -1,0 +1,510 @@
+openapi: 3.1.0
+info:
+  title: Tillbird API
+  version: "1.0"
+  summary: Public HTTP API behind the Tillbird chat widget and Shopify install flow.
+  description: |
+    This specification describes the endpoints implemented in `app/routes/`.
+    It documents current behaviour, including two conventions that client
+    authors need to know about:
+
+    1. **Soft refusals return HTTP 200.** When a request is valid but the
+       assistant should not answer (rate limit, session cap, demo cap,
+       monthly hard cap, expired demo, store not live), `/api/chat` returns
+       `200` with a customer-facing `reply`. The widget can always render
+       the reply without special error handling. Only malformed requests
+       and authorization failures use 4xx codes.
+    2. **CORS is enforced per store.** `/api/chat` and `/api/handoff` only
+       echo `Access-Control-Allow-Origin` for origins on the store's
+       `allowed_origins` list (plus this server's own origin, used by the
+       hosted demo page). A request from any other origin gets `403`.
+  contact:
+    name: Lev Manzhai
+servers:
+  - url: https://app.tillbird.co.uk
+    description: Production
+  - url: http://localhost:8000
+    description: Local development
+
+tags:
+  - name: Chat
+    description: Customer conversations through the widget.
+  - name: Widget
+    description: Widget script, per-store configuration and demo pages.
+  - name: Leads
+    description: Demo requests from the marketing site.
+  - name: Shopify
+    description: OAuth install flow and Shopify webhooks.
+  - name: Operations
+    description: Health checks.
+
+paths:
+  /api/chat:
+    options:
+      tags: [Chat]
+      summary: CORS preflight
+      description: |
+        `store_id` is only in the POST body, so the preflight is checked
+        against the union of all stores' allowed origins. The POST handler
+        then re-checks against the specific store.
+      responses:
+        "200":
+          description: Preflight response. CORS headers are present only for a known origin.
+    post:
+      tags: [Chat]
+      summary: Send a customer message and get the assistant's reply
+      description: |
+        Runs one agent turn: the model may call `search_catalogue`,
+        `lookup_order` or `handoff_to_human` (at most 4 tool round-trips per
+        turn) before replying.
+
+        **Order of checks** (the first failing check decides the response):
+
+        1. `store_id` present and known (`400` / `404`)
+        2. Origin allowed for the store (`403`)
+        3. Demo not expired, live store active, access not blocked (soft refusal)
+        4. Monthly conversation hard cap, 150% of the plan (soft refusal)
+        5. `message` present and at most 1,000 characters (`400`)
+        6. `session_id` present and not owned by another store (`400`)
+        7. Rate limit: 20 user messages per 10 minutes, per session and per IP (soft refusal)
+        8. Per-session message cap, 30 by default and configurable per store (soft refusal, `handoff: true`)
+        9. Demo caps: 60 total and 40 per day by default (soft refusal)
+
+        A `session_id` is created on first use and bound to that
+        `store_id`. The widget generates it client-side.
+      operationId: postChat
+      parameters:
+        - $ref: "#/components/parameters/Origin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatRequest"
+            example:
+              store_id: demo-example
+              session_id: 7f3c2a9e-1b4d-4c8e-9a51-2f6d8e0b3c17
+              message: Do you ship to Ireland?
+      responses:
+        "200":
+          description: |
+            The assistant's reply, or a soft refusal written for the
+            customer. A soft refusal is not distinguished by status code.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatReply"
+              examples:
+                answer:
+                  summary: Normal answer
+                  value:
+                    reply: Yes, we ship to Ireland. Standard delivery takes 3 to 5 working days.
+                    handoff: false
+                rateLimited:
+                  summary: Rate limit reached
+                  value:
+                    reply: You're sending messages a little quickly — please wait a moment and try again.
+                    handoff: false
+                sessionCap:
+                  summary: Session message cap reached
+                  value:
+                    reply: This conversation has reached its limit. Please email support@example.com and we'll help you directly.
+                    handoff: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/OriginNotAllowed"
+        "404":
+          $ref: "#/components/responses/UnknownStore"
+
+  /api/handoff:
+    options:
+      tags: [Chat]
+      summary: CORS preflight
+      responses:
+        "200":
+          description: Preflight response. CORS headers are present only for a known origin.
+    post:
+      tags: [Chat]
+      summary: Hand the conversation to a human
+      description: |
+        Deterministic path for the widget's "Talk to a person" button. It
+        does not go through the model, so it works even if tool calling
+        fails. The full transcript is emailed to the store's handoff address
+        when SMTP is configured. The handoff is recorded either way.
+      operationId: postHandoff
+      parameters:
+        - $ref: "#/components/parameters/Origin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HandoffRequest"
+      responses:
+        "200":
+          description: Handoff recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatReply"
+              example:
+                reply: Thanks — I've passed this on to our team. They'll get back to you by email.
+                handoff: true
+        "400":
+          description: Missing `customer_email`, `store_id` or `session_id`, or the session belongs to another store.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/Error"
+                  - $ref: "#/components/schemas/ChatReply"
+        "403":
+          $ref: "#/components/responses/OriginNotAllowed"
+        "404":
+          $ref: "#/components/responses/UnknownStore"
+
+  /api/lead:
+    options:
+      tags: [Leads]
+      summary: CORS preflight
+      responses:
+        "200":
+          description: Preflight response.
+    post:
+      tags: [Leads]
+      summary: Submit a "get a free demo" request
+      description: |
+        Stores the lead and emails a notification when SMTP is configured.
+        A hidden honeypot field (`company`) is used for bot detection: if it
+        is filled, the API returns `200 {"ok": true}` and stores nothing.
+      operationId: postLead
+      parameters:
+        - $ref: "#/components/parameters/Origin"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LeadRequest"
+      responses:
+        "200":
+          description: Lead accepted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+                    const: true
+        "400":
+          description: Missing field, field longer than 255 characters, invalid email or invalid store URL.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          $ref: "#/components/responses/OriginNotAllowed"
+        "429":
+          description: More than 5 leads from the same IP within 60 minutes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: please try again a bit later
+
+  /widget.js:
+    get:
+      tags: [Widget]
+      summary: Embeddable widget script
+      description: Public and cacheable. Served with `Access-Control-Allow-Origin "*"` and `Cache-Control "public, max-age=300"`.
+      responses:
+        "200":
+          description: JavaScript source.
+          content:
+            application/javascript:
+              schema:
+                type: string
+
+  /api/widget-config/{store_id}:
+    get:
+      tags: [Widget]
+      summary: Per-store widget theme and status
+      parameters:
+        - $ref: "#/components/parameters/StoreIdPath"
+      responses:
+        "200":
+          description: Widget configuration. When `disabled` is true, the widget must not render its launcher.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WidgetConfig"
+        "404":
+          $ref: "#/components/responses/UnknownStore"
+
+  /demo/{store_id}:
+    get:
+      tags: [Widget]
+      summary: Hosted demo page for a store
+      description: Served with `X-Robots-Tag "noindex, nofollow"`. Expired demos render an expiry page with status 200.
+      parameters:
+        - $ref: "#/components/parameters/StoreIdPath"
+      responses:
+        "200":
+          description: HTML demo page.
+          content:
+            text/html:
+              schema:
+                type: string
+        "404":
+          description: Unknown store.
+
+  /oauth/install:
+    get:
+      tags: [Shopify]
+      summary: Start the Shopify OAuth install
+      description: |
+        Validates the shop domain, looks up that shop's own app credentials,
+        verifies Shopify's signed parameters when `hmac` is present, stores
+        a single-use state nonce and redirects to Shopify's consent screen.
+        Errors are rendered as HTML pages for the merchant.
+      parameters:
+        - name: shop
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-z0-9][a-z0-9-]*\.myshopify\.com$'
+          example: example-store.myshopify.com
+        - name: hmac
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: timestamp
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect to the Shopify consent screen.
+        "400":
+          description: Invalid shop domain or signature (HTML error page).
+        "500":
+          description: Server or store not configured for install (HTML error page).
+
+  /oauth/callback:
+    get:
+      tags: [Shopify]
+      summary: Complete the Shopify OAuth install
+      description: |
+        Verifies the state nonce (single use, expires after
+        `OAUTH_STATE_EXPIRY_MINUTES`) and the HMAC with that shop's own
+        client secret. It then exchanges the code for tokens, stores them
+        encrypted with Fernet and starts store provisioning as a detached
+        background process, so the response never waits on scraping or
+        knowledge-base drafting.
+      responses:
+        "200":
+          description: '"You''re connected" HTML page.'
+        "400":
+          description: Invalid, expired or reused state, invalid HMAC, or scopes not fully granted (HTML error page).
+        "500":
+          description: Store not registered for install (HTML error page).
+        "502":
+          description: Token exchange with Shopify failed (HTML error page).
+
+  /webhooks/app-uninstalled:
+    post:
+      tags: [Shopify]
+      summary: Shopify app/uninstalled webhook
+      description: |
+        Verifies `X-Shopify-Hmac-Sha256` with the client secret of the shop
+        named in the request, then deletes the stored tokens and marks the
+        store `inactive`. Unknown shops are acknowledged with 200, because
+        Shopify retries on any non-2xx response.
+      responses:
+        "200":
+          description: Processed, or acknowledged without action.
+        "401":
+          description: Invalid signature.
+
+  /health:
+    get:
+      tags: [Operations]
+      summary: Liveness and database check
+      description: Runs `SELECT 1`. Used by the Docker healthcheck and by autoheal to restart an unhealthy container.
+      responses:
+        "200":
+          description: Healthy.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+              example:
+                status: ok
+                database: true
+        "503":
+          description: Database unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+              example:
+                status: degraded
+                database: false
+
+components:
+  parameters:
+    Origin:
+      name: Origin
+      in: header
+      required: false
+      description: Sent by browsers. Must be on the store's allow-list when present.
+      schema:
+        type: string
+        format: uri
+    StoreIdPath:
+      name: store_id
+      in: path
+      required: true
+      schema:
+        type: string
+        maxLength: 64
+
+  responses:
+    BadRequest:
+      description: Malformed request.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            missingStore:
+              value:
+                error: store_id is required
+            tooLong:
+              value:
+                error: message must be at most 1000 characters
+            sessionConflict:
+              value:
+                error: session_id already in use
+    OriginNotAllowed:
+      description: The Origin header is not on this store's allow-list.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: origin not allowed
+    UnknownStore:
+      description: No store with this `store_id`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: unknown store
+
+  schemas:
+    ChatRequest:
+      type: object
+      required: [store_id, session_id, message]
+      properties:
+        store_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+        session_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Generated by the widget. Bound to the first `store_id` it is used with.
+        message:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: Must contain at least one non-whitespace character.
+    HandoffRequest:
+      type: object
+      required: [store_id, session_id, customer_email]
+      properties:
+        store_id:
+          type: string
+        session_id:
+          type: string
+        customer_email:
+          type: string
+          format: email
+        summary:
+          type: string
+          description: Optional free-text note from the customer.
+    ChatReply:
+      type: object
+      required: [reply, handoff]
+      properties:
+        reply:
+          type: string
+          description: Text to show the customer.
+        handoff:
+          type: boolean
+          description: True when the conversation has been passed to a human, or the customer should contact the store directly.
+    LeadRequest:
+      type: object
+      required: [store_url, email]
+      properties:
+        store_url:
+          type: string
+          maxLength: 255
+          description: Bare domain or full URL. Normalised to https.
+        email:
+          type: string
+          format: email
+          maxLength: 255
+        name:
+          type: string
+          maxLength: 255
+        company:
+          type: string
+          description: Honeypot. Must be left empty by real clients.
+    WidgetConfig:
+      type: object
+      required: [store_name, disabled]
+      properties:
+        store_name:
+          type: string
+        brand_color:
+          type: string
+        greeting:
+          type: string
+        hint_text:
+          type: string
+        privacy_policy_url:
+          type: string
+          format: uri
+        widget_tagline:
+          type: string
+        tillbird_privacy_url:
+          type: string
+          format: uri
+        disabled:
+          type: boolean
+    Health:
+      type: object
+      required: [status, database]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        database:
+          type: boolean
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
