@@ -26,7 +26,7 @@ flowchart LR
     subgraph Server["Flask app (gunicorn, Docker)"]
         R["/api/chat · /api/handoff<br/>CORS + per-origin allow-list"]
         L["Usage limits<br/>per-store / per-session caps,<br/>rate limiting, token accounting"]
-        A["Agent loop<br/>Claude tool use"]
+        A["Agent loop<br/>Anthropic API tool use"]
         T1["search_catalogue"]
         T2["lookup_order"]
         T3["handoff_to_human"]
@@ -54,8 +54,8 @@ flowchart LR
 2. The route checks the origin against the store's allow-list and applies the
    per-store and per-session usage caps.
 3. The agent loop (`app/agent/loop.py`) builds a store-specific system prompt
-   from `stores/<id>.yaml` and the grounded knowledge base, then runs Claude
-   with tools.
+   from `stores/<id>.yaml` and the grounded knowledge base, then calls the
+   Anthropic API with tools.
 4. Tools call the Shopify Admin API for live products and orders. Order
    lookups require a matching email, so a customer can never see another
    customer's data.
@@ -67,8 +67,8 @@ flowchart LR
 ## Key engineering decisions
 
 - **Grounded onboarding instead of free-form generation.** New stores are
-  onboarded by scraping their policy, FAQ, care and size-guide pages. Claude
-  drafts a knowledge base, and every drafted fact is checked against its
+  onboarded by scraping their policy, FAQ, care and size-guide pages. The model
+  (Anthropic API) drafts a knowledge base, and every drafted fact is checked against its
   source text (`app/kb_grounding.py`) before it is used. Unverifiable facts
   are dropped rather than guessed.
 - **Guardrails tested as code.** Prompt-injection attempts, invented
