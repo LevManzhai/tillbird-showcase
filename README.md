@@ -7,8 +7,9 @@ catalogue. When it can't help, it hands the conversation to a human with the
 full transcript.
 
 It runs in production for UK online shops at
-[tillbird.co.uk](https://tillbird.co.uk). Live demo:
-[app.tillbird.co.uk/demo/demo-outreach-devonwick](https://app.tillbird.co.uk/demo/demo-outreach-devonwick).
+[tillbird.co.uk](https://tillbird.co.uk). Live demo: open the "Try it"
+section on [tillbird.co.uk](https://tillbird.co.uk) and chat with the agent on
+a sample store.
 
 > **Showcase repository.** This is a trimmed public copy of a private
 > production codebase. Sales and lead-generation tooling, deployment configs
